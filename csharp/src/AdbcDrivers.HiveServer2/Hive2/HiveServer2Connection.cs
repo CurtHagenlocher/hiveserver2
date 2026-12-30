@@ -55,6 +55,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
         internal const long BatchSizeDefault = 50000;
         internal const bool EnableBatchSizeStopConditionDefault = false;
         internal const int PollTimeMillisecondsDefault = 500;
+        private const int InitialPollDelayMilliseconds = 25;
         internal static readonly string s_assemblyName = ApacheUtility.GetAssemblyName(typeof(HiveServer2Connection));
         internal static readonly string s_assemblyVersion = ApacheUtility.GetAssemblyVersion(typeof(HiveServer2Connection));
         private const int ConnectTimeoutMillisecondsDefault = 30000;
@@ -816,9 +817,16 @@ namespace AdbcDrivers.HiveServer2.Hive2
                 activity?.AddEvent("hive2.thrift.poll_start");
                 TGetOperationStatusResp? statusResponse = null;
                 int attempts = 0;
+                // Back off from a short delay up to the configured poll time, so that short
+                // operations don't have to wait out a full poll interval.
+                int delay = Math.Min(InitialPollDelayMilliseconds, pollTimeMilliseconds);
                 do
                 {
-                    if (statusResponse != null) { await Task.Delay(pollTimeMilliseconds, cancellationToken).ConfigureAwait(false); }
+                    if (statusResponse != null)
+                    {
+                        await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                        delay = (int)Math.Min(delay * 2L, pollTimeMilliseconds);
+                    }
                     TGetOperationStatusReq request = new(operationHandle);
                     attempts++;
                     statusResponse = await client.GetOperationStatus(request, cancellationToken).ConfigureAwait(false);
@@ -829,12 +837,26 @@ namespace AdbcDrivers.HiveServer2.Hive2
                     new("hive2.thrift.operation_state", statusResponse.OperationState.ToString()),
                 ]);
 
+                if (statusResponse.OperationState == TOperationState.TIMEDOUT_STATE)
+                {
+                    // The server enforces the same query timeout, and can report it before our own token
+                    // fires. Callers translate this to a TimeoutException, as they do for the token.
+                    ErrorKindClassifier.Tag(activity, HiveServer2.ActivityKeys.Db.ErrorKindValues.QueryTimeout);
+                    throw new OperationCanceledException("The server reported that the operation timed out.");
+                }
+
                 // Must be in the finished state to be valid. If not, typically a server error or timeout has occurred.
                 if (statusResponse.OperationState != TOperationState.FINISHED_STATE)
                 {
                     ErrorKindClassifier.Tag(activity, HiveServer2.ActivityKeys.Db.ErrorKindValues.ServerError);
+                    // A failed operation gets the same status as a failure reported directly by the
+                    // ExecuteStatement response (see ThrowErrorResponse), so callers don't see a
+                    // difference depending on how quickly the server noticed the error.
+                    AdbcStatusCode statusCode = statusResponse.OperationState == TOperationState.ERROR_STATE
+                        ? AdbcStatusCode.InternalError
+                        : AdbcStatusCode.InvalidState;
 #pragma warning disable CS0618 // Type or member is obsolete
-                    throw new HiveServer2Exception(statusResponse.ErrorMessage, AdbcStatusCode.InvalidState)
+                    throw new HiveServer2Exception(statusResponse.ErrorMessage, statusCode)
                         .SetSqlState(statusResponse.SqlState)
                         .SetNativeError(statusResponse.ErrorCode);
 #pragma warning restore CS0618 // Type or member is obsolete

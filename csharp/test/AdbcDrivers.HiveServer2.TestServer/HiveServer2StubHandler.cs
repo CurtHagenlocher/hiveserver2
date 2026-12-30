@@ -77,6 +77,13 @@ namespace AdbcDrivers.HiveServer2.TestServer
         public Func<TGetCrossReferenceReq, MockResult> OnGetCrossReference { get; set; }
             = _ => MockResult.Empty(MockSchema.GetCrossReferenceSchema);
 
+        /// <summary>
+        /// Overrides the state reported by <c>GetOperationStatus</c>, e.g. to keep an
+        /// operation in <c>RUNNING_STATE</c>. Return null for the default, which reports
+        /// the outcome of the operation's <see cref="MockResult"/>.
+        /// </summary>
+        public Func<TGetOperationStatusReq, TOperationState?> OnGetOperationStatus { get; set; } = _ => null;
+
         /// <summary>Handles of every operation the driver has asked to cancel, in order.</summary>
         public ConcurrentQueue<Guid> CancelledOperations { get; } = new();
 
@@ -85,6 +92,9 @@ namespace AdbcDrivers.HiveServer2.TestServer
 
         /// <summary>Runs while handling <c>CancelOperation</c>, e.g. to delay the response.</summary>
         public Func<Task> OnCancelOperation { get; set; } = () => Task.CompletedTask;
+
+        /// <summary>Runs while handling <c>CloseOperation</c>, e.g. to fail or delay the response.</summary>
+        public Func<Task> OnCloseOperation { get; set; } = () => Task.CompletedTask;
 
         /// <summary>Handles of every operation started by <c>ExecuteStatement</c>, in order.</summary>
         public ConcurrentQueue<Guid> ExecutedOperations { get; } = new();
@@ -182,6 +192,11 @@ namespace AdbcDrivers.HiveServer2.TestServer
 
         public Task<TGetOperationStatusResp> GetOperationStatus(TGetOperationStatusReq req, CancellationToken cancellationToken = default)
         {
+            if (OnGetOperationStatus(req) is TOperationState state)
+            {
+                return Task.FromResult(new TGetOperationStatusResp(Ok()) { OperationState = state });
+            }
+
             var op = LookupOperation(req.OperationHandle);
             var resultStatus = op?.Result.OperationStatus ?? Ok();
             bool isError = resultStatus.StatusCode != TStatusCode.SUCCESS_STATUS
@@ -234,11 +249,12 @@ namespace AdbcDrivers.HiveServer2.TestServer
             return Task.FromResult(new TFetchResultsResp(Ok()) { HasMoreRows = hasMore, Results = rowSet });
         }
 
-        public Task<TCloseOperationResp> CloseOperation(TCloseOperationReq req, CancellationToken cancellationToken = default)
+        public async Task<TCloseOperationResp> CloseOperation(TCloseOperationReq req, CancellationToken cancellationToken = default)
         {
             ClosedOperations.Enqueue(GuidOf(req.OperationHandle));
             _operations.TryRemove(GuidOf(req.OperationHandle), out _);
-            return Task.FromResult(new TCloseOperationResp(Ok()));
+            await OnCloseOperation().ConfigureAwait(false);
+            return new TCloseOperationResp(Ok());
         }
 
         public async Task<TCancelOperationResp> CancelOperation(TCancelOperationReq req, CancellationToken cancellationToken = default)

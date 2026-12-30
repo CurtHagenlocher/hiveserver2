@@ -37,6 +37,8 @@ namespace AdbcDrivers.HiveServer2.Spark
             // This seems like a good idea to have the server timeout so it doesn't keep processing unnecessarily.
             // Set in combination with a CancellationToken.
             statement.QueryTimeout = QueryTimeoutSeconds;
+            // See HiveServer2Statement.SetStatementProperties.
+            statement.RunAsync = true;
         }
 
         public override string AssemblyName => HiveServer2Connection.s_assemblyName;

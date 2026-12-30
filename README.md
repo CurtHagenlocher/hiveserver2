@@ -56,15 +56,22 @@ partially written or read stream. Create a new connection before issuing more
 requests. Cancellation while waiting to start an RPC does not invalidate the connection.
 HTTP connections remain reusable after cancellation.
 
-The request that starts a statement is an exception, on all transports, when it asks
-for asynchronous execution or direct results. The Hive, Impala and Spark drivers
-currently do neither, but drivers derived from them may. If such a request is cancelled
-or times out while in flight, the driver waits up to 10 seconds for the server's
-response, because only the response identifies the operation to cancel on the server.
-If it arrives in time, the driver spends up to another 10 seconds cancelling and closing
-the operation, and the connection stays usable if the server answers. If the server
-doesn't answer in time, the request is abandoned, the statement may keep running on the
-server, and a standard connection is invalidated as described above.
+There are two exceptions, where interrupting the request would leave no way to stop the
+statement on the server:
+
+- The request that starts a statement, on all transports, when it asks for asynchronous
+  execution (as the Hive, Impala and Spark drivers do) or direct results. Only the
+  response identifies the operation to cancel.
+- A request for the status of a running statement, on standard connections. Hive can hold
+  this request open for several seconds, and the operation can't be cancelled over a
+  closed connection.
+
+If such a request is cancelled or times out while in flight, the driver waits up to 10
+seconds for the server's response. If it arrives in time, the driver spends up to another
+10 seconds cancelling and closing the operation, and the connection stays usable if the
+server answers. If the server doesn't answer in time, the request is abandoned, the statement
+may keep running on the server, and a standard connection is invalidated as described
+above.
 
 ## Building
 

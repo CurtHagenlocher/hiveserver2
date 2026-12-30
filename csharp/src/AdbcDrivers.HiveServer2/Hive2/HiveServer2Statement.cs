@@ -74,6 +74,9 @@ namespace AdbcDrivers.HiveServer2.Hive2
         protected virtual void SetStatementProperties(TExecuteStatementReq statement)
         {
             statement.QueryTimeout = QueryTimeoutSeconds;
+            // Return the operation handle as soon as the statement is running rather than when it
+            // completes; without the handle, the statement can't be cancelled on the server.
+            statement.RunAsync = true;
         }
 
         /// <summary>
@@ -157,10 +160,11 @@ namespace AdbcDrivers.HiveServer2.Hive2
                         await Connection.PollForResponseAsync(response.OperationHandle!, Connection.Client, PollTimeMilliseconds, cancellationToken); // + poll, up to QueryTimeout
                         metadata = await Connection.GetResultSetMetadataAsync(response.OperationHandle!, Connection.Client, cancellationToken);
                     }
-                    catch (Exception ex) when (IsCancellation(ex, cancellationToken))
+                    catch (Exception ex) when (!ApacheUtility.ContainsException(ex, out OperationAbandonedException? _))
                     {
-                        // If the operation was cancelled, we need to cancel the operation on the server
-                        await CancelOperationAsync(activity, response.OperationHandle);
+                        // There won't be a reader to close the operation. If it was cancelled, it may also
+                        // still be running on the server.
+                        await CleanUpOperationAsync(response, cancel: IsCancellation(ex, cancellationToken));
                         throw;
                     }
                 }
@@ -1068,29 +1072,18 @@ namespace AdbcDrivers.HiveServer2.Hive2
             }, ClassName + "." + nameof(Cancel));
         }
 
-        private async Task CancelOperationAsync(Activity? activity, TOperationHandle? operationHandle)
+        private async Task CleanUpOperationAsync(IResponse response, bool cancel)
         {
-            if (operationHandle == null)
+            // Direct results can report that the server has already closed the operation.
+            if (response.OperationHandle == null ||
+                response.DirectResults?.CloseOperation?.Status?.StatusCode == TStatusCode.SUCCESS_STATUS)
             {
                 return;
             }
-            using CancellationTokenSource cancellationTokenSource = ApacheUtility.GetCancellationTokenSource(QueryTimeoutSeconds, ApacheUtility.TimeUnit.Seconds);
-            try
-            {
-                activity?.AddEvent(
-                    "db.operation.cancel_operation.starting",
-                    [new(SemanticConventions.Db.Operation.OperationId, new Guid(operationHandle.OperationId.Guid).ToString("N"))]);
-                TCancelOperationReq req = new(operationHandle);
-                TCancelOperationResp resp = await Client.CancelOperation(req, cancellationTokenSource.Token);
-                HiveServer2Connection.HandleThriftResponse(resp.Status, activity);
-                activity?.AddEvent(
-                    "db.operation.cancel_operation.completed",
-                    [new(SemanticConventions.Db.Response.StatusCode, resp.Status.StatusCode.ToString())]);
-            }
-            catch (Exception ex)
-            {
-                activity?.AddException(ex);
-            }
+            using CancellationTokenSource queueLimit = ApacheUtility.GetCancellationTokenSource(QueryTimeoutSeconds, ApacheUtility.TimeUnit.Seconds);
+            // A derived connection can provide its own client.
+            ThreadSafeClient client = Client as ThreadSafeClient ?? new ThreadSafeClient(Client);
+            await client.CleanUpOperationAsync(response.OperationHandle, cancel, queueLimit.Token);
         }
 
         private CancellationTokenSource SetTokenSource()

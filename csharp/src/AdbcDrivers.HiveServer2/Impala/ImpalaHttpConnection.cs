@@ -125,7 +125,7 @@ namespace AdbcDrivers.HiveServer2.Impala
         {
             Properties.TryGetValue(ImpalaParameters.DataTypeConv, out string? dataTypeConv);
             DataTypeConversion = DataTypeConversionParser.Parse(dataTypeConv);
-            ParseConnectTimeoutOption(ImpalaParameters.ConnectTimeoutMilliseconds);
+            ParseConnectTimeoutOption();
             TlsOptions = HiveServer2TlsImpl.GetHttpTlsOptions(Properties);
         }
 

@@ -40,6 +40,12 @@ namespace AdbcDrivers.HiveServer2.Impala
         private const string ArrowVersion = "1.0.0";
         private readonly Lazy<string> _productVersion;
 
+        /// <summary>
+        /// The name <see cref="ImpalaParameters.ConnectTimeoutMilliseconds"/> had by mistake in
+        /// earlier versions. Still accepted so that existing configurations keep working.
+        /// </summary>
+        internal const string LegacyConnectTimeoutMilliseconds = "adbc.spark.connect_timeout_ms";
+
         /*
         // https://impala.apache.org/docs/build/html/topics/impala_ports.html
         // https://impala.apache.org/docs/build/html/topics/impala_client.html
@@ -53,6 +59,14 @@ namespace AdbcDrivers.HiveServer2.Impala
             ValidateProperties();
             _productVersion = new Lazy<string>(() => GetProductVersion(), LazyThreadSafetyMode.PublicationOnly);
         }
+
+        /// <summary>
+        /// Reads the connect timeout, using the legacy option name only if the current one isn't set.
+        /// </summary>
+        protected void ParseConnectTimeoutOption() =>
+            ParseConnectTimeoutOption(Properties.ContainsKey(ImpalaParameters.ConnectTimeoutMilliseconds)
+                ? ImpalaParameters.ConnectTimeoutMilliseconds
+                : LegacyConnectTimeoutMilliseconds);
 
         private void ValidateProperties()
         {

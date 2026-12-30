@@ -34,7 +34,7 @@ namespace AdbcDrivers.HiveServer2.Impala
         public const string Type = "adbc.impala.type";
         public const string DataTypeConv = "adbc.impala.data_type_conv";
         public const string TLSOptions = "adbc.impala.tls_options";
-        public const string ConnectTimeoutMilliseconds = "adbc.spark.connect_timeout_ms";
+        public const string ConnectTimeoutMilliseconds = "adbc.impala.connect_timeout_ms";
     }
 
     public static class ImpalaAuthTypeConstants

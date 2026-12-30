@@ -35,16 +35,16 @@ but can also be passed in the call to `AdbcDatabase.Connect`. Options beginning 
 
 | Property               | Description | Default |
 | :---                   | :---        | :---    |
-| `adbc.hive.transport_type` | (Required) Indicates the Hive transport type. `http` or `standard` | |
-| `adbc.hive.auth_type` | An indicator of the intended type of authentication. Allowed values: `none`, `username_only` and `basic`. This property is optional. The authentication type can be inferred from `username`, and `password`. | |
-| `adbc.hive.host`      | Host name for the data source. Do not include scheme or port number. Example: `hiveserver.region.cloudapp.azure.com` |  |
-| `adbc.hive.port`      | The port number the data source listens on for a new connections. | `443` |
-| `adbc.hive.path`      | The URI path on the data source server. Example: `/hive2` | |
-| `uri`                  | The full URI that includes scheme, host, port and path. Only one of options `uri` or `adbc.hive.host` can be provided. | |
+| `adbc.impala.type` | (Required) Indicates the Impala transport type. `http` or `standard` | |
+| `adbc.impala.auth_type` | An indicator of the intended type of authentication. Allowed values: `none`, `username_only` and `basic`. This property is optional. The authentication type can be inferred from `username`, and `password`. | |
+| `adbc.impala.host`      | Host name for the data source. Do not include scheme or port number. Example: `hiveserver.region.cloudapp.azure.com` |  |
+| `adbc.impala.port`      | The port number the data source listens on for a new connections. | `443` |
+| `adbc.impala.path`      | The URI path on the data source server. Example: `/hive2` | |
+| `uri`                  | The full URI that includes scheme, host, port and path. Only one of options `uri` or `adbc.impala.host` can be provided. | |
 | `username`             | The user name used for basic authentication | |
 | `password`             | The password for the user name used for basic authentication. | |
-| `adbc.hive.data_type_conv` | Comma-separated list of data conversion options. Each option indicates the type of conversion to perform on data returned from the Hive server. <br><br>Allowed values: `none`, `scalar`. <br><br>Option `none` indicates there is no conversion from Hive type to native type (i.e., no conversion from String to Timestamp for Apache Hive over HTTP). Example `adbc.hive.conv_data_type=none`. <br><br>Option `scalar` will perform conversion (if necessary) from the Hive data type to corresponding Arrow data types for types `DATE/Date32/DateTime`, `DECIMAL/Decimal128/SqlDecimal`, and `TIMESTAMP/Timestamp/DateTimeOffset`. Example `adbc.hive.conv_data_type=scalar` | `scalar` |
-| `adbc.hive.connect_timeout_ms` | Sets the timeout (in milliseconds) to open a new session. Values can be 0 (infinite) or greater than zero. | `30000` |
+| `adbc.impala.data_type_conv` | Comma-separated list of data conversion options. Each option indicates the type of conversion to perform on data returned from the Hive server. <br><br>Allowed values: `none`, `scalar`. <br><br>Option `none` indicates there is no conversion from Hive type to native type (i.e., no conversion from String to Timestamp for Apache Hive over HTTP). Example `adbc.impala.data_type_conv=none`. <br><br>Option `scalar` will perform conversion (if necessary) from the Hive data type to corresponding Arrow data types for types `DATE/Date32/DateTime`, `DECIMAL/Decimal128/SqlDecimal`, and `TIMESTAMP/Timestamp/DateTimeOffset`. Example `adbc.impala.data_type_conv=scalar` | `scalar` |
+| `adbc.impala.connect_timeout_ms` | Sets the timeout (in milliseconds) to open a new session. Values can be 0 (infinite) or greater than zero. The former name `adbc.spark.connect_timeout_ms` is still accepted, but is ignored if this option is set. | `30000` |
 | `adbc.apache.statement.batch_size` | Sets the maximum number of rows to retrieve in a single batch request. | `50000` |
 | `adbc.apache.statement.polltime_ms` | If polling is necessary to get a result, this option sets the maximum length of time (in milliseconds) to wait between polls. Polling starts at a shorter interval and backs off to this value. | `500` |
 | `adbc.apache.statement.query_timeout_s` | Sets the maximum time (in seconds) for a query to complete. Values can be 0 (infinite) or greater than zero. | `60` |
@@ -75,7 +75,7 @@ but can also be passed in the call to `AdbcDatabase.Connect`. Options beginning 
 
 ## Timeout Configuration
 
-Timeouts have a hierarchy to their behavior. As specified above, the `adbc.hive.connect_timeout_ms` is analogous to a ConnectTimeout and used to initially establish a new session with the server.
+Timeouts have a hierarchy to their behavior. As specified above, the `adbc.impala.connect_timeout_ms` is analogous to a ConnectTimeout and used to initially establish a new session with the server.
 
 The `adbc.apache.statement.query_timeout_s` is analogous to a CommandTimeout for any subsequent calls to the server for requests, including metadata calls and executing queries.
 
@@ -85,7 +85,7 @@ The `adbc.apache.statement.polltime_ms` specifies the maximum time between polls
 
 The following table depicts how the Hive ADBC driver converts a Hive type to an Arrow type and a .NET type:
 
-### Apache Hive over HTTP (adbc.hive.data_type_conv = ?)
+### Apache Hive over HTTP (adbc.impala.data_type_conv = ?)
 
 | Hive Type           | Arrow Type (`none`) | C# Type (`none`) | Arrow Type (`scalar`) | C# Type (`scalar`) |
 | :---                 | :---:      | :---:   | :---:                 | :---:              |

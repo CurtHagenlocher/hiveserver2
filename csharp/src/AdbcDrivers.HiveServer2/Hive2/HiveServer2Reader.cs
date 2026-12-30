@@ -131,8 +131,13 @@ namespace AdbcDrivers.HiveServer2.Hive2
                     return rowCount > 0 ? CreateBatch(response, columnCount, rowCount) : null;
                 }
                 catch (Exception ex)
-                    when (ApacheUtility.ContainsException(ex, out OperationCanceledException? _) ||
-                         ApacheUtility.ContainsException(ex, out TTransportException? _) && cancellationToken.IsCancellationRequested)
+                    when (cancellationToken.IsCancellationRequested &&
+                         (ApacheUtility.ContainsException(ex, out OperationCanceledException? _) ||
+                          ApacheUtility.ContainsException(ex, out TTransportException? _)))
+                {
+                    throw new OperationCanceledException("Reading the query results was cancelled.", ex, cancellationToken);
+                }
+                catch (Exception ex) when (ApacheUtility.ContainsException(ex, out OperationCanceledException? _))
                 {
                     throw new TimeoutException("The query execution timed out. Consider increasing the query timeout value.", ex);
                 }

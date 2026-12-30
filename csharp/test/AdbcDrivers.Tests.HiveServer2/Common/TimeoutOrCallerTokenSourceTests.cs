@@ -26,6 +26,33 @@ namespace AdbcDrivers.Tests.HiveServer2.Common
         private static readonly TimeSpan s_long = TimeSpan.FromMinutes(5);
 
         [Fact]
+        public void Settle_IgnoresLaterCancellation()
+        {
+            using var caller = new CancellationTokenSource();
+            using var source = new TimeoutOrCallerTokenSource(TimeSpan.FromMinutes(1), caller.Token);
+
+            source.Settle();
+            caller.Cancel();
+            source.Cancel();
+
+            Assert.False(source.IsCancelledByCaller);
+            Assert.False(source.Token.IsCancellationRequested);
+        }
+
+        [Fact]
+        public void Settle_KeepsEarlierCancellation()
+        {
+            using var caller = new CancellationTokenSource();
+            using var source = new TimeoutOrCallerTokenSource(TimeSpan.FromMinutes(1), caller.Token);
+
+            caller.Cancel();
+            source.Settle();
+
+            Assert.True(source.IsCancelledByCaller);
+            Assert.True(source.Token.IsCancellationRequested);
+        }
+
+        [Fact]
         public void CallerCancel_IsReportedAsCaller()
         {
             using var caller = new CancellationTokenSource();

@@ -62,8 +62,8 @@ namespace AdbcDrivers.HiveServer2.Hive2
         private const string ClassName = nameof(HiveServer2Connection);
         private TTransport? _transport;
         private TCLIService.IAsync? _client;
-        private readonly Lazy<string> _vendorVersion;
-        private readonly Lazy<string> _vendorName;
+        private string? _vendorVersion;
+        private string? _vendorName;
         private int _isDisposed;
         // Note: this needs to be set before the constructor runs
         private readonly string _traceInstanceId = Guid.NewGuid().ToString("N");
@@ -302,13 +302,6 @@ namespace AdbcDrivers.HiveServer2.Hive2
 
             TryInitTracerProvider(out _fileActivityListener);
 
-            // Note: "LazyThreadSafetyMode.PublicationOnly" is thread-safe initialization where
-            // the first successful thread sets the value. If an exception is thrown, initialization
-            // will retry until it successfully returns a value without an exception.
-            // https://learn.microsoft.com/en-us/dotnet/framework/performance/lazy-initialization#exceptions-in-lazy-objects
-            _vendorVersion = new Lazy<string>(() => GetInfoTypeStringValue(TGetInfoType.CLI_DBMS_VER), LazyThreadSafetyMode.PublicationOnly);
-            _vendorName = new Lazy<string>(() => GetInfoTypeStringValue(TGetInfoType.CLI_DBMS_NAME), LazyThreadSafetyMode.PublicationOnly);
-
             if (properties.TryGetValue(ApacheParameters.QueryTimeoutSeconds, out string? queryTimeoutSecondsSettingValue))
             {
                 if (ApacheUtility.QueryTimeoutIsValid(ApacheParameters.QueryTimeoutSeconds, queryTimeoutSecondsSettingValue, out int queryTimeoutSeconds))
@@ -366,9 +359,9 @@ namespace AdbcDrivers.HiveServer2.Hive2
             get { return _client ?? throw new InvalidOperationException("connection not open"); }
         }
 
-        internal string VendorVersion => _vendorVersion.Value;
+        internal string VendorVersion => GetVendorVersionAsync(CancellationToken.None).ConfigureAwait(false).GetAwaiter().GetResult();
 
-        internal string VendorName => _vendorName.Value;
+        internal string VendorName => GetVendorNameAsync(CancellationToken.None).ConfigureAwait(false).GetAwaiter().GetResult();
 
         protected internal int QueryTimeoutSeconds { get; set; } = ApacheUtility.QueryTimeoutSecondsDefault;
 
@@ -933,9 +926,16 @@ namespace AdbcDrivers.HiveServer2.Hive2
             }, ClassName + "." + nameof(PollForResponseAsync)).ConfigureAwait(false);
         }
 
-        private string GetInfoTypeStringValue(TGetInfoType infoType)
+        // Concurrent first calls may each ask the server; the answers are the same. A failed call isn't cached.
+        private async Task<string> GetVendorVersionAsync(CancellationToken cancellationToken) =>
+            _vendorVersion ??= await GetInfoTypeStringValueAsync(TGetInfoType.CLI_DBMS_VER, cancellationToken).ConfigureAwait(false);
+
+        private async Task<string> GetVendorNameAsync(CancellationToken cancellationToken) =>
+            _vendorName ??= await GetInfoTypeStringValueAsync(TGetInfoType.CLI_DBMS_NAME, cancellationToken).ConfigureAwait(false);
+
+        private async Task<string> GetInfoTypeStringValueAsync(TGetInfoType infoType, CancellationToken cancellationToken)
         {
-            var result = this.TraceActivityAsync(async activity =>
+            return await this.TraceActivityAsync(async activity =>
             {
                 TGetInfoReq req = new()
                 {
@@ -943,15 +943,19 @@ namespace AdbcDrivers.HiveServer2.Hive2
                     InfoType = infoType,
                 };
 
-                CancellationToken cancellationToken = ApacheUtility.GetCancellationToken(QueryTimeoutSeconds, ApacheUtility.TimeUnit.Seconds);
+                using TimeoutOrCallerTokenSource cts = ApacheUtility.GetTimeoutOrCallerTokenSource(QueryTimeoutSeconds, ApacheUtility.TimeUnit.Seconds, cancellationToken);
                 try
                 {
-                    TGetInfoResp getInfoResp = await Client.GetInfo(req, cancellationToken).ConfigureAwait(false);
+                    TGetInfoResp getInfoResp = await Client.GetInfo(req, cts.Token).ConfigureAwait(false);
                     HandleThriftResponse(getInfoResp.Status, activity);
 
                     return getInfoResp.InfoValue.StringValue;
                 }
-                catch (Exception ex) when (ExceptionHelper.IsOperationCanceledOrCancellationRequested(ex, cancellationToken))
+                catch (Exception ex) when (IsCancelledByCaller(ex, cts))
+                {
+                    throw MetadataQueryCancelled(ex, cancellationToken);
+                }
+                catch (Exception ex) when (ExceptionHelper.IsOperationCanceledOrCancellationRequested(ex, cts.Token))
                 {
                     ErrorKindClassifier.Tag(Activity.Current, HiveServer2.ActivityKeys.Db.ErrorKindValues.QueryTimeout);
                     throw new TimeoutException("The metadata query execution timed out. Consider increasing the query timeout value.", ex);
@@ -961,8 +965,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
                     ErrorKindClassifier.Tag(Activity.Current, ex);
                     throw new HiveServer2Exception($"An unexpected error occurred while running metadata query. '{ApacheUtility.FormatExceptionMessage(ex)}'", ex);
                 }
-            }, nameof(HiveServer2Connection) + "." + nameof(GetInfoTypeStringValue)).ConfigureAwait(false);
-            return result.GetAwaiter().GetResult();
+            }, nameof(HiveServer2Connection) + ".GetInfoTypeStringValue").ConfigureAwait(false);
         }
 
         protected override void Dispose(bool disposing)
@@ -1524,9 +1527,13 @@ namespace AdbcDrivers.HiveServer2.Hive2
             return response;
         }
 
-        public override IArrowArrayStream GetInfo(IReadOnlyList<AdbcInfoCode> codes)
+        public override IArrowArrayStream GetInfo(IReadOnlyList<AdbcInfoCode> codes) =>
+            GetInfoAsync(codes, CancellationToken.None).ConfigureAwait(false).GetAwaiter().GetResult();
+
+        public override async Task<IArrowArrayStream> GetInfoAsync(IReadOnlyList<AdbcInfoCode> codes, CancellationToken cancellationToken = default)
         {
-            return this.TraceActivity(activity =>
+            cancellationToken.ThrowIfCancellationRequested();
+            return await this.TraceActivityAsync(async activity =>
             {
                 if (codes.Count == 0)
                     codes = infoSupportedCodes;
@@ -1539,8 +1546,8 @@ namespace AdbcDrivers.HiveServer2.Hive2
                         AdbcInfoCode.DriverName => InfoDriverName,
                         AdbcInfoCode.DriverVersion => ProductVersion,
                         AdbcInfoCode.DriverArrowVersion => InfoDriverArrowVersion,
-                        AdbcInfoCode.VendorName => VendorName,
-                        AdbcInfoCode.VendorVersion => VendorVersion ?? "",
+                        AdbcInfoCode.VendorName => await GetVendorNameAsync(cancellationToken).ConfigureAwait(false),
+                        AdbcInfoCode.VendorVersion => await GetVendorVersionAsync(cancellationToken).ConfigureAwait(false) ?? "",
                         AdbcInfoCode.VendorSql => InfoVendorSql,
                         _ => null
                     };
@@ -1551,7 +1558,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
                 }
 
                 return MetadataSchemaFactory.BuildGetInfoResult(codes, values);
-            }, ClassName + "." + nameof(GetInfo));
+            }, ClassName + "." + nameof(GetInfo)).ConfigureAwait(false);
         }
 
         private static class ExceptionHelper

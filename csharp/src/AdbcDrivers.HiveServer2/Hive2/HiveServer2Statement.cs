@@ -62,7 +62,11 @@ namespace AdbcDrivers.HiveServer2.Hive2
 
         // Lock to ensure consistent access to TokenSource
         private readonly object _tokenSourceLock = new();
-        private CancellationTokenSource? _executeTokenSource;
+        private TimeoutOrCallerTokenSource? _executeTokenSource;
+
+        // Carries the caller's token from ExecuteQueryAsync/ExecuteUpdateAsync(CancellationToken) to
+        // SetTokenSource, through any override of the parameterless overload.
+        private readonly AsyncLocal<CancellationToken> _callerToken = new();
 
         internal HiveServer2Statement(HiveServer2Connection connection)
             : base(connection)
@@ -92,7 +96,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
 
         public override QueryResult ExecuteQuery()
         {
-            CancellationTokenSource ts = SetTokenSource();
+            TimeoutOrCallerTokenSource ts = SetTokenSource();
             try
             {
                 return ExecuteQueryAsyncInternal(ts.Token).ConfigureAwait(false).GetAwaiter().GetResult();
@@ -113,7 +117,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
 
         public override UpdateResult ExecuteUpdate()
         {
-            CancellationTokenSource ts = SetTokenSource();
+            TimeoutOrCallerTokenSource ts = SetTokenSource();
             try
             {
                 return ExecuteUpdateAsyncInternal(ts.Token).ConfigureAwait(false).GetAwaiter().GetResult();
@@ -162,6 +166,8 @@ namespace AdbcDrivers.HiveServer2.Hive2
                     }
                     catch (Exception ex) when (!ApacheUtility.ContainsException(ex, out OperationAbandonedException? _))
                     {
+                        // The outcome is known; a cancellation during the cleanup must not change it.
+                        SettleTokenSource();
                         // There won't be a reader to close the operation. If it was cancelled, it may also
                         // still be running on the server.
                         await CleanUpOperationAsync(response, cancel: IsCancellation(ex, cancellationToken));
@@ -173,12 +179,30 @@ namespace AdbcDrivers.HiveServer2.Hive2
             }, ClassName + "." + nameof(ExecuteQueryAsyncInternal));
         }
 
+        /// <inheritdoc/>
+        /// <remarks>
+        /// Calls the parameterless overload so that derived drivers only need to override that one. The
+        /// base class does too, but it cancels by calling <see cref="Cancel"/>, which has no effect if the
+        /// token fires before the execution has set up its token source.
+        /// </remarks>
+        public override async ValueTask<QueryResult> ExecuteQueryAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Only visible to the calls made from here; reverts when this method returns.
+            _callerToken.Value = cancellationToken;
+            return await ExecuteQueryAsync().ConfigureAwait(false);
+        }
+
         public override async ValueTask<QueryResult> ExecuteQueryAsync()
         {
-            CancellationTokenSource ts = SetTokenSource();
+            TimeoutOrCallerTokenSource ts = SetTokenSource();
             try
             {
                 return await ExecuteQueryAsyncInternal(ts.Token);
+            }
+            catch (Exception ex) when (ts.IsCancelledByCaller && IsCancellation(ex, ts.Token))
+            {
+                throw ExecutionCancelled(ex, ts.CallerToken);
             }
             catch (Exception ex) when (IsCancellation(ex, ts.Token))
             {
@@ -255,14 +279,27 @@ namespace AdbcDrivers.HiveServer2.Hive2
             }, ClassName + "." + nameof(ExecuteUpdateAsyncInternal));
         }
 
+        /// <inheritdoc/>
+        /// <remarks>See <see cref="ExecuteQueryAsync(CancellationToken)"/>.</remarks>
+        public override async Task<UpdateResult> ExecuteUpdateAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _callerToken.Value = cancellationToken;
+            return await ExecuteUpdateAsync().ConfigureAwait(false);
+        }
+
         public override async Task<UpdateResult> ExecuteUpdateAsync()
         {
             return await this.TraceActivityAsync(async activity =>
             {
-                CancellationTokenSource ts = SetTokenSource();
+                TimeoutOrCallerTokenSource ts = SetTokenSource();
                 try
                 {
                     return await ExecuteUpdateAsyncInternal(ts.Token);
+                }
+                catch (Exception ex) when (ts.IsCancelledByCaller && IsCancellation(ex, ts.Token))
+                {
+                    throw ExecutionCancelled(ex, ts.CallerToken);
                 }
                 catch (Exception ex) when (IsCancellation(ex, ts.Token))
                 {
@@ -1086,7 +1123,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
             await client.CleanUpOperationAsync(response.OperationHandle, cancel, queueLimit.Token);
         }
 
-        private CancellationTokenSource SetTokenSource()
+        private TimeoutOrCallerTokenSource SetTokenSource()
         {
             lock (_tokenSourceLock)
             {
@@ -1095,7 +1132,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
                     throw new InvalidOperationException("Simultaneous query or update execution is not allowed. Ensure to complete the query or update before starting a new one.");
                 }
 
-                _executeTokenSource = ApacheUtility.GetCancellationTokenSource(QueryTimeoutSeconds, ApacheUtility.TimeUnit.Seconds);
+                _executeTokenSource = ApacheUtility.GetTimeoutOrCallerTokenSource(QueryTimeoutSeconds, ApacheUtility.TimeUnit.Seconds, _callerToken.Value);
                 return _executeTokenSource;
             }
         }
@@ -1109,14 +1146,28 @@ namespace AdbcDrivers.HiveServer2.Hive2
             }
         }
 
-        private void DisposeTokenSource()
+        private void SettleTokenSource()
         {
             lock (_tokenSourceLock)
             {
-                _executeTokenSource?.Dispose();
-                _executeTokenSource = null;
+                _executeTokenSource?.Settle();
             }
         }
+
+        private void DisposeTokenSource()
+        {
+            TimeoutOrCallerTokenSource? tokenSource;
+            lock (_tokenSourceLock)
+            {
+                tokenSource = _executeTokenSource;
+                _executeTokenSource = null;
+            }
+            // Waits for a cancellation in progress, whose callbacks might need the lock.
+            tokenSource?.Dispose();
+        }
+
+        private static OperationCanceledException ExecutionCancelled(Exception ex, CancellationToken callerToken) =>
+            new OperationCanceledException("The query execution was cancelled.", ex, callerToken);
 
         private static bool IsCancellation(Exception ex, CancellationToken cancellationToken) =>
             ApacheUtility.ContainsException(ex, out OperationCanceledException? _) ||

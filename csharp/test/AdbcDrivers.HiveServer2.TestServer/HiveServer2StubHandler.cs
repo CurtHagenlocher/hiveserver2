@@ -54,6 +54,12 @@ namespace AdbcDrivers.HiveServer2.TestServer
         /// <summary>Optional hook invoked when <c>CloseSession</c> arrives.</summary>
         public Action<TCloseSessionReq>? OnCloseSession { get; set; }
 
+        /// <summary>Optional hook run before GetInfo responds.</summary>
+        public Action<TGetInfoReq>? OnGetInfo { get; set; }
+
+        /// <summary>Optional hook run before FetchResults responds.</summary>
+        public Action<TFetchResultsReq>? OnFetchResults { get; set; }
+
         // Per-RPC result generators. Defaults give the same behavior as the
         // original stub: ExecuteStatement returns a one-row BIGINT, every
         // metadata RPC returns an empty result with the schema the driver
@@ -130,6 +136,7 @@ namespace AdbcDrivers.HiveServer2.TestServer
 
         public Task<TGetInfoResp> GetInfo(TGetInfoReq req, CancellationToken cancellationToken = default)
         {
+            OnGetInfo?.Invoke(req);
             var value = new TGetInfoValue();
             switch (req.InfoType)
             {
@@ -240,6 +247,7 @@ namespace AdbcDrivers.HiveServer2.TestServer
 
         public Task<TFetchResultsResp> FetchResults(TFetchResultsReq req, CancellationToken cancellationToken = default)
         {
+            OnFetchResults?.Invoke(req);
             var op = LookupOperation(req.OperationHandle);
             TRowSet rowSet;
             bool hasMore;

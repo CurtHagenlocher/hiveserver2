@@ -139,11 +139,16 @@ namespace AdbcDrivers.Tests.HiveServer2.Hive2.MockServer
         public async Task ExecuteUpdateAsync_NoAffectedRowsColumn_OmitsReturnedRowsTag()
         {
             var captured = new ConcurrentBag<Activity>();
+            using Activity root = new Activity("test").SetIdFormat(ActivityIdFormat.W3C).Start();
             using var listener = new ActivityListener
             {
                 ShouldListenTo = source => source.Name == "AdbcDrivers.HiveServer2",
                 Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
-                ActivityStopped = activity => captured.Add(activity),
+                // The listener sees the whole process, including tests running in parallel.
+                ActivityStopped = activity =>
+                {
+                    if (activity.TraceId == root.TraceId) captured.Add(activity);
+                },
             };
             ActivitySource.AddActivityListener(listener);
 
@@ -170,11 +175,16 @@ namespace AdbcDrivers.Tests.HiveServer2.Hive2.MockServer
         public async Task ExecuteUpdateAsync_WithAffectedRowsColumn_EmitsReturnedRowsTag()
         {
             var captured = new ConcurrentBag<Activity>();
+            using Activity root = new Activity("test").SetIdFormat(ActivityIdFormat.W3C).Start();
             using var listener = new ActivityListener
             {
                 ShouldListenTo = source => source.Name == "AdbcDrivers.HiveServer2",
                 Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
-                ActivityStopped = activity => captured.Add(activity),
+                // The listener sees the whole process, including tests running in parallel.
+                ActivityStopped = activity =>
+                {
+                    if (activity.TraceId == root.TraceId) captured.Add(activity);
+                },
             };
             ActivitySource.AddActivityListener(listener);
 

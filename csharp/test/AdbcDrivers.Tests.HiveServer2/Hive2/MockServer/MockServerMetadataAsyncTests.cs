@@ -32,8 +32,8 @@ namespace AdbcDrivers.Tests.HiveServer2.Hive2.MockServer
 {
     /// <summary>
     /// Exercises the async connection metadata overrides (<c>GetObjectsAsync</c>,
-    /// <c>GetTableSchemaAsync</c>, <c>GetTableTypesAsync</c>): results match the
-    /// sync path, the caller's <see cref="CancellationToken"/> interrupts an
+    /// <c>GetTableSchemaAsync</c>, <c>GetTableTypesAsync</c>, <c>GetInfoAsync</c>): results
+    /// match the sync path, the caller's <see cref="CancellationToken"/> interrupts an
     /// in-flight call, and caller cancellation is reported distinctly from the
     /// driver's own query timeout.
     /// </summary>
@@ -47,6 +47,7 @@ namespace AdbcDrivers.Tests.HiveServer2.Hive2.MockServer
             GetObjects,
             GetTableSchema,
             GetTableTypes,
+            GetInfo,
         }
 
         [Fact]
@@ -92,6 +93,7 @@ namespace AdbcDrivers.Tests.HiveServer2.Hive2.MockServer
         [InlineData(MetadataCall.GetObjects)]
         [InlineData(MetadataCall.GetTableSchema)]
         [InlineData(MetadataCall.GetTableTypes)]
+        [InlineData(MetadataCall.GetInfo)]
         public async Task CallerCancellation_InterruptsInFlightCall(MetadataCall call)
         {
             using var scenario = HiveMockServer.Create();
@@ -122,6 +124,7 @@ namespace AdbcDrivers.Tests.HiveServer2.Hive2.MockServer
         [InlineData(MetadataCall.GetObjects)]
         [InlineData(MetadataCall.GetTableSchema)]
         [InlineData(MetadataCall.GetTableTypes)]
+        [InlineData(MetadataCall.GetInfo)]
         public async Task PreCancelledToken_DoesNotReachServer(MetadataCall call)
         {
             using var scenario = HiveMockServer.Create();
@@ -138,6 +141,7 @@ namespace AdbcDrivers.Tests.HiveServer2.Hive2.MockServer
         [InlineData(MetadataCall.GetObjects)]
         [InlineData(MetadataCall.GetTableSchema)]
         [InlineData(MetadataCall.GetTableTypes)]
+        [InlineData(MetadataCall.GetInfo)]
         public async Task QueryTimeout_IsReportedAsTimeoutNotCancellation(MetadataCall call)
         {
             var parameters = MockServerScenario.CopyParameters(HiveMockServer.DefaultParameters);
@@ -169,6 +173,7 @@ namespace AdbcDrivers.Tests.HiveServer2.Hive2.MockServer
         [InlineData(MetadataCall.GetObjects)]
         [InlineData(MetadataCall.GetTableSchema)]
         [InlineData(MetadataCall.GetTableTypes)]
+        [InlineData(MetadataCall.GetInfo)]
         public async Task Standard_CallerCancellation_InterruptsCallAndInvalidatesConnection(MetadataCall call)
         {
             using var scenario = HiveMockServer.CreateStandard();
@@ -202,6 +207,7 @@ namespace AdbcDrivers.Tests.HiveServer2.Hive2.MockServer
         [InlineData(MetadataCall.GetObjects)]
         [InlineData(MetadataCall.GetTableSchema)]
         [InlineData(MetadataCall.GetTableTypes)]
+        [InlineData(MetadataCall.GetInfo)]
         public async Task Standard_PreCancelledToken_LeavesConnectionUsable(MetadataCall call)
         {
             using var scenario = HiveMockServer.CreateStandard();
@@ -222,6 +228,7 @@ namespace AdbcDrivers.Tests.HiveServer2.Hive2.MockServer
         [InlineData(MetadataCall.GetObjects)]
         [InlineData(MetadataCall.GetTableSchema)]
         [InlineData(MetadataCall.GetTableTypes)]
+        [InlineData(MetadataCall.GetInfo)]
         public async Task Standard_QueryTimeout_IsReportedAsTimeoutNotCancellation(MetadataCall call)
         {
             var parameters = MockServerScenario.CopyParameters(HiveMockServer.DefaultStandardParameters);
@@ -247,6 +254,7 @@ namespace AdbcDrivers.Tests.HiveServer2.Hive2.MockServer
                 AdbcConnection.GetObjectsDepth.Catalogs, null, null, null, null, null, cancellationToken),
             MetadataCall.GetTableSchema => connection.GetTableSchemaAsync("main", "public", "events", cancellationToken),
             MetadataCall.GetTableTypes => connection.GetTableTypesAsync(cancellationToken),
+            MetadataCall.GetInfo => connection.GetInfoAsync(new[] { AdbcInfoCode.VendorName }, cancellationToken),
             _ => throw new ArgumentOutOfRangeException(nameof(call)),
         };
 
@@ -255,6 +263,7 @@ namespace AdbcDrivers.Tests.HiveServer2.Hive2.MockServer
             stub.OnGetCatalogs = _ => gate.Pass(CatalogsResult);
             stub.OnGetColumns = _ => gate.Pass(ColumnsResult);
             stub.OnGetTableTypes = _ => gate.Pass(TableTypesResult);
+            stub.OnGetInfo = _ => gate.Pass(TableTypesResult);
         }
 
         private static MockResult CatalogsResult() =>

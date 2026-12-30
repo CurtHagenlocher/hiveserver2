@@ -768,7 +768,7 @@ namespace AdbcDrivers.Tests.HiveServer2.Hive2.MockServer
             var stream = result.Stream!;
             if (disposeWhileUnwinding)
             {
-                await Assert.ThrowsAsync<TimeoutException>(async () =>
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
                 {
                     using (stream)
                     {
@@ -778,7 +778,7 @@ namespace AdbcDrivers.Tests.HiveServer2.Hive2.MockServer
             }
             else
             {
-                await Assert.ThrowsAsync<TimeoutException>(
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(
                     () => stream.ReadNextRecordBatchAsync(cancellation.Token).AsTask());
             }
             Assert.True(cancelled);

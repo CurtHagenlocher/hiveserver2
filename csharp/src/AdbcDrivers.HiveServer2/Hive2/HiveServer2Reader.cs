@@ -104,7 +104,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
 
         public override async ValueTask<RecordBatch?> ReadNextRecordBatchAsync(CancellationToken cancellationToken = default)
         {
-            return await this.TraceActivityAsync(async activity =>
+            return await this.TraceContextFreeAsync(async activity =>
             {
                 // All records have been exhausted
                 if (_hasNoMoreData)
@@ -114,7 +114,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
                 try
                 {
                     // Await the fetch response
-                    TFetchResultsResp response = await FetchNext(_statement, _response, cancellationToken);
+                    TFetchResultsResp response = await FetchNext(_statement, _response, cancellationToken).ConfigureAwait(false);
                     HiveServer2Connection.HandleThriftResponse(response.Status, activity);
 
                     int columnCount = GetColumnCount(response.Results);
@@ -145,7 +145,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
                 {
                     throw new HiveServer2Exception($"An unexpected error occurred while fetching results. '{ApacheUtility.FormatExceptionMessage(ex)}'", ex);
                 }
-            }, ClassName + "." + nameof(ReadNextRecordBatchAsync));
+            }, ClassName + "." + nameof(ReadNextRecordBatchAsync)).ConfigureAwait(false);
         }
 
         private RecordBatch CreateBatch(TFetchResultsResp response, int columnCount, int rowCount)
@@ -178,7 +178,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
         private static async Task<TFetchResultsResp> FetchNext(IHiveServer2Statement statement, IResponse response, CancellationToken cancellationToken = default)
         {
             var request = new TFetchResultsReq(response.OperationHandle!, TFetchOrientation.FETCH_NEXT, statement.BatchSize);
-            return await statement.Connection.Client.FetchResults(request, cancellationToken);
+            return await statement.Connection.Client.FetchResults(request, cancellationToken).ConfigureAwait(false);
         }
 
         private static IArrowArray GetArray(TColumn column, IArrowType? expectedArrowType = default)
@@ -460,8 +460,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
                 {
                     if (disposing)
                     {
-                        _ = CloseOperationAsync(_statement, _response)
-                            .ConfigureAwait(false).GetAwaiter().GetResult();
+                        ContextFree.Run(() => CloseOperationAsync(_statement, _response));
                     }
                 }
             }
@@ -486,7 +485,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
             {
                 CancellationToken cancellationToken = ApacheUtility.GetCancellationToken(statement.QueryTimeoutSeconds, ApacheUtility.TimeUnit.Seconds);
                 TCloseOperationReq request = new TCloseOperationReq(response.OperationHandle!);
-                TCloseOperationResp resp = await statement.Client.CloseOperation(request, cancellationToken);
+                TCloseOperationResp resp = await statement.Client.CloseOperation(request, cancellationToken).ConfigureAwait(false);
                 HiveServer2Connection.HandleThriftResponse(resp.Status, activity: null);
                 return resp;
             }

@@ -80,10 +80,20 @@ namespace AdbcDrivers.HiveServer2.Hive2
         /// connection. Cancellation before the operation starts always takes effect immediately.
         /// </param>
         /// <returns>A task representing the asynchronous operation with the result.</returns>
-        private async Task<TResult> ExecuteOperationAsync<TResult>(
+        /// <remarks>
+        /// A blocking call has to wait for a request that is already using the connection, so a request
+        /// must never need the thread that started it in order to complete.
+        /// </remarks>
+        private Task<TResult> ExecuteOperationAsync<TResult>(
             Func<TCLIService.IAsync, CancellationToken, Task<TResult>> operation,
             CancellationToken cancellationToken,
-            Func<TResult, CancellationToken, Task>? abandonResult = null)
+            Func<TResult, CancellationToken, Task>? abandonResult = null) =>
+            ContextFree.RunAsync(() => ExecuteOperationCoreAsync(operation, cancellationToken, abandonResult));
+
+        private async Task<TResult> ExecuteOperationCoreAsync<TResult>(
+            Func<TCLIService.IAsync, CancellationToken, Task<TResult>> operation,
+            CancellationToken cancellationToken,
+            Func<TResult, CancellationToken, Task>? abandonResult)
         {
             ThrowIfDisposed();
             await _semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -168,7 +178,10 @@ namespace AdbcDrivers.HiveServer2.Hive2
         /// takes at most <see cref="CancellationGracePeriod"/>. The limits are separate so that a busy
         /// connection doesn't use up the time allowed for cancelling the operation.
         /// </param>
-        internal async Task CleanUpOperationAsync(TOperationHandle operationHandle, bool cancel, CancellationToken queueToken)
+        internal Task CleanUpOperationAsync(TOperationHandle operationHandle, bool cancel, CancellationToken queueToken) =>
+            ContextFree.RunAsync(() => CleanUpOperationCoreAsync(operationHandle, cancel, queueToken));
+
+        private async Task CleanUpOperationCoreAsync(TOperationHandle operationHandle, bool cancel, CancellationToken queueToken)
         {
             try
             {

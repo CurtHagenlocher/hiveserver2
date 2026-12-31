@@ -169,6 +169,14 @@ csharp_space_between_parentheses = false
 csharp_space_between_square_brackets = false
 
 # Xml project files
+# Resuming on the caller's context deadlocks callers that block on a UI thread.
+[src/**.cs]
+dotnet_diagnostic.CA2007.severity = warning
+
+# Generated code; see ContextFree.
+[src/**/Service/Rpc/Thrift/**.cs]
+dotnet_diagnostic.CA2007.severity = none
+
 [*.{csproj,props,targets}]
 indent_size = 2
 charset = utf-8

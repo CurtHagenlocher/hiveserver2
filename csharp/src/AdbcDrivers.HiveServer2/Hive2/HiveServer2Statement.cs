@@ -99,7 +99,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
             TimeoutOrCallerTokenSource ts = SetTokenSource();
             try
             {
-                return ExecuteQueryAsyncInternal(ts.Token).ConfigureAwait(false).GetAwaiter().GetResult();
+                return ContextFree.Run(() => ExecuteQueryAsyncInternal(ts.Token));
             }
             catch (Exception ex) when (IsCancellation(ex, ts.Token))
             {
@@ -120,7 +120,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
             TimeoutOrCallerTokenSource ts = SetTokenSource();
             try
             {
-                return ExecuteUpdateAsyncInternal(ts.Token).ConfigureAwait(false).GetAwaiter().GetResult();
+                return ContextFree.Run(() => ExecuteUpdateAsyncInternal(ts.Token));
             }
             catch (Exception ex) when (IsCancellation(ex, ts.Token))
             {
@@ -138,18 +138,18 @@ namespace AdbcDrivers.HiveServer2.Hive2
 
         private async Task<QueryResult> ExecuteQueryAsyncInternal(CancellationToken cancellationToken = default)
         {
-            return await this.TraceActivityAsync(async activity =>
+            return await this.TraceContextFreeAsync(async activity =>
             {
                 if (IsMetadataCommand)
                 {
-                    return await ExecuteMetadataCommandQuery(cancellationToken);
+                    return await ExecuteMetadataCommandQuery(cancellationToken).ConfigureAwait(false);
                 }
 
                 // this could either:
                 // take QueryTimeoutSeconds * 3
                 // OR
                 // take QueryTimeoutSeconds (but this could be restricting)
-                IResponse response = await ExecuteStatementAsync(cancellationToken); // --> get QueryTimeout +
+                IResponse response = await ExecuteStatementAsync(cancellationToken).ConfigureAwait(false); // --> get QueryTimeout +
 
                 TGetResultSetMetadataResp metadata;
                 if (response.DirectResults?.OperationStatus?.OperationState == TOperationState.FINISHED_STATE)
@@ -161,8 +161,8 @@ namespace AdbcDrivers.HiveServer2.Hive2
                 {
                     try
                     {
-                        await Connection.PollForResponseAsync(response.OperationHandle!, Connection.Client, PollTimeMilliseconds, cancellationToken); // + poll, up to QueryTimeout
-                        metadata = await Connection.GetResultSetMetadataAsync(response.OperationHandle!, Connection.Client, cancellationToken);
+                        await Connection.PollForResponseAsync(response.OperationHandle!, Connection.Client, PollTimeMilliseconds, cancellationToken).ConfigureAwait(false); // + poll, up to QueryTimeout
+                        metadata = await Connection.GetResultSetMetadataAsync(response.OperationHandle!, Connection.Client, cancellationToken).ConfigureAwait(false);
                     }
                     catch (Exception ex) when (!ApacheUtility.ContainsException(ex, out OperationAbandonedException? _))
                     {
@@ -170,13 +170,13 @@ namespace AdbcDrivers.HiveServer2.Hive2
                         SettleTokenSource();
                         // There won't be a reader to close the operation. If it was cancelled, it may also
                         // still be running on the server.
-                        await CleanUpOperationAsync(response, cancel: IsCancellation(ex, cancellationToken));
+                        await CleanUpOperationAsync(response, cancel: IsCancellation(ex, cancellationToken)).ConfigureAwait(false);
                         throw;
                     }
                 }
                 Schema schema = GetSchemaFromMetadata(metadata);
                 return new QueryResult(-1, Connection.NewReader(this, schema, response, metadata));
-            }, ClassName + "." + nameof(ExecuteQueryAsyncInternal));
+            }, ClassName + "." + nameof(ExecuteQueryAsyncInternal)).ConfigureAwait(false);
         }
 
         /// <inheritdoc/>
@@ -198,7 +198,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
             TimeoutOrCallerTokenSource ts = SetTokenSource();
             try
             {
-                return await ExecuteQueryAsyncInternal(ts.Token);
+                return await ExecuteQueryAsyncInternal(ts.Token).ConfigureAwait(false);
             }
             catch (Exception ex) when (ts.IsCancelledByCaller && IsCancellation(ex, ts.Token))
             {
@@ -220,13 +220,13 @@ namespace AdbcDrivers.HiveServer2.Hive2
 
         private async Task<UpdateResult> ExecuteUpdateAsyncInternal(CancellationToken cancellationToken = default)
         {
-            return await this.TraceActivityAsync(async activity =>
+            return await this.TraceContextFreeAsync(async activity =>
             {
                 long? affectedRows = null;
                 try
                 {
                     const string NumberOfAffectedRowsColumnName = "num_affected_rows";
-                    QueryResult queryResult = await ExecuteQueryAsyncInternal(cancellationToken);
+                    QueryResult queryResult = await ExecuteQueryAsyncInternal(cancellationToken).ConfigureAwait(false);
                     if (queryResult.Stream == null)
                     {
                         throw new AdbcException("no data found");
@@ -250,7 +250,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
 
                     while (true)
                     {
-                        using RecordBatch nextBatch = await stream.ReadNextRecordBatchAsync(cancellationToken);
+                        using RecordBatch nextBatch = await stream.ReadNextRecordBatchAsync(cancellationToken).ConfigureAwait(false);
                         if (nextBatch == null) { break; }
                         Int64Array numOfModifiedArray = (Int64Array)nextBatch.Column(NumberOfAffectedRowsColumnName);
                         // Note: should only have one item, but iterate for completeness
@@ -276,7 +276,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
                         activity?.AddTag(SemanticConventions.Db.Response.ReturnedRows, affectedRows.Value);
                     }
                 }
-            }, ClassName + "." + nameof(ExecuteUpdateAsyncInternal));
+            }, ClassName + "." + nameof(ExecuteUpdateAsyncInternal)).ConfigureAwait(false);
         }
 
         /// <inheritdoc/>
@@ -290,36 +290,41 @@ namespace AdbcDrivers.HiveServer2.Hive2
 
         public override async Task<UpdateResult> ExecuteUpdateAsync()
         {
-            return await this.TraceActivityAsync(async activity =>
+            // Set this up before anything can run on another thread, so that Cancel() works as soon as
+            // this returns.
+            TimeoutOrCallerTokenSource ts = SetTokenSource();
+            try
             {
-                TimeoutOrCallerTokenSource ts = SetTokenSource();
-                try
+                return await this.TraceContextFreeAsync(async activity =>
                 {
-                    return await ExecuteUpdateAsyncInternal(ts.Token);
-                }
-                catch (Exception ex) when (ts.IsCancelledByCaller && IsCancellation(ex, ts.Token))
-                {
-                    throw ExecutionCancelled(ex, ts.CallerToken);
-                }
-                catch (Exception ex) when (IsCancellation(ex, ts.Token))
-                {
-                    // We can't safely distinguish query_timeout from user_cancel
-                    // here: the statement-level CTS has a CancelAfter timer AND
-                    // the parent driver can call Statement.Cancel() (which also
-                    // triggers ts.Token). Disambiguating requires cross-layer
-                    // state and is deferred per adbc-drivers/databricks#481.
-                    throw new TimeoutException("The query execution timed out or was cancelled. Consider increasing the query timeout value.", ex);
-                }
-                catch (Exception ex) when (ex is not HiveServer2Exception)
-                {
-                    ErrorKindClassifier.Tag(activity, ex);
-                    throw new HiveServer2Exception($"An unexpected error occurred while fetching results. '{ApacheUtility.FormatExceptionMessage(ex)}'", ex);
-                }
-                finally
-                {
-                    DisposeTokenSource();
-                }
-            }, ClassName + "." + nameof(ExecuteUpdateAsync));
+                    try
+                    {
+                        return await ExecuteUpdateAsyncInternal(ts.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ts.IsCancelledByCaller && IsCancellation(ex, ts.Token))
+                    {
+                        throw ExecutionCancelled(ex, ts.CallerToken);
+                    }
+                    catch (Exception ex) when (IsCancellation(ex, ts.Token))
+                    {
+                        // We can't safely distinguish query_timeout from user_cancel
+                        // here: the statement-level CTS has a CancelAfter timer AND
+                        // the parent driver can call Statement.Cancel() (which also
+                        // triggers ts.Token). Disambiguating requires cross-layer
+                        // state and is deferred per adbc-drivers/databricks#481.
+                        throw new TimeoutException("The query execution timed out or was cancelled. Consider increasing the query timeout value.", ex);
+                    }
+                    catch (Exception ex) when (ex is not HiveServer2Exception)
+                    {
+                        ErrorKindClassifier.Tag(activity, ex);
+                        throw new HiveServer2Exception($"An unexpected error occurred while fetching results. '{ApacheUtility.FormatExceptionMessage(ex)}'", ex);
+                    }
+                }, ClassName + "." + nameof(ExecuteUpdateAsync)).ConfigureAwait(false);
+            }
+            finally
+            {
+                DisposeTokenSource();
+            }
         }
 
         public override void SetOption(string key, string value)
@@ -390,7 +395,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
 
         protected async Task<IResponse> ExecuteStatementAsync(CancellationToken cancellationToken = default)
         {
-            return await this.TraceActivityAsync(async activity =>
+            return await this.TraceContextFreeAsync(async activity =>
             {
                 if (Connection.SessionHandle == null)
                 {
@@ -400,7 +405,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
                 activity?.AddTag(SemanticConventions.Db.Client.Connection.SessionId, Connection.SessionHandle.SessionId.Guid, "N");
                 TExecuteStatementReq executeRequest = new TExecuteStatementReq(Connection.SessionHandle, SqlQuery!);
                 SetStatementProperties(executeRequest);
-                IResponse response = await Connection.Client.ExecuteStatement(executeRequest, cancellationToken);
+                IResponse response = await Connection.Client.ExecuteStatement(executeRequest, cancellationToken).ConfigureAwait(false);
                 HiveServer2Connection.HandleThriftResponse(response.Status!, activity);
                 activity?.AddTag(SemanticConventions.Db.Response.OperationId, response.OperationHandle!.OperationId.Guid, "N");
 
@@ -422,7 +427,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
                     }
                 }
                 return response;
-            }, ClassName + "." + nameof(ExecuteStatementAsync));
+            }, ClassName + "." + nameof(ExecuteStatementAsync)).ConfigureAwait(false);
         }
 
         protected internal int PollTimeMilliseconds { get; private set; } = HiveServer2Connection.PollTimeMillisecondsDefault;
@@ -493,22 +498,22 @@ namespace AdbcDrivers.HiveServer2.Hive2
 
         private async Task<QueryResult> ExecuteMetadataCommandQuery(CancellationToken cancellationToken)
         {
-            return await this.TraceActivityAsync(async activity =>
+            return await this.TraceContextFreeAsync(async activity =>
             {
                 activity?.AddTag(SemanticConventions.Db.Query.Text, SqlQuery ?? "<null>");
                 return SqlQuery?.ToLowerInvariant() switch
                 {
-                    GetCatalogsCommandName => await GetCatalogsAsync(cancellationToken),
-                    GetSchemasCommandName => await GetSchemasAsync(cancellationToken),
-                    GetTablesCommandName => await GetTablesAsync(cancellationToken),
-                    GetColumnsCommandName => await GetColumnsAsync(cancellationToken),
-                    GetPrimaryKeysCommandName => await GetPrimaryKeysAsync(cancellationToken),
-                    GetCrossReferenceCommandName => await GetCrossReferenceAsync(cancellationToken),
-                    GetColumnsExtendedCommandName => await GetColumnsExtendedAsync(cancellationToken),
+                    GetCatalogsCommandName => await GetCatalogsAsync(cancellationToken).ConfigureAwait(false),
+                    GetSchemasCommandName => await GetSchemasAsync(cancellationToken).ConfigureAwait(false),
+                    GetTablesCommandName => await GetTablesAsync(cancellationToken).ConfigureAwait(false),
+                    GetColumnsCommandName => await GetColumnsAsync(cancellationToken).ConfigureAwait(false),
+                    GetPrimaryKeysCommandName => await GetPrimaryKeysAsync(cancellationToken).ConfigureAwait(false),
+                    GetCrossReferenceCommandName => await GetCrossReferenceAsync(cancellationToken).ConfigureAwait(false),
+                    GetColumnsExtendedCommandName => await GetColumnsExtendedAsync(cancellationToken).ConfigureAwait(false),
                     null or "" => throw new ArgumentNullException(nameof(SqlQuery), $"Metadata command for property 'SqlQuery' must not be empty or null. Supported metadata commands: {SupportedMetadataCommands}"),
                     _ => throw new NotSupportedException($"Metadata command '{SqlQuery}' is not supported. Supported metadata commands: {SupportedMetadataCommands}"),
                 };
-            }, ClassName + "." + nameof(ExecuteMetadataCommandQuery));
+            }, ClassName + "." + nameof(ExecuteMetadataCommandQuery)).ConfigureAwait(false);
         }
         // This method is for internal use only and is not available for external use.
         // It retrieves cross-reference data where the current table is treated as a foreign table.
@@ -524,9 +529,9 @@ namespace AdbcDrivers.HiveServer2.Hive2
                 CatalogName,
                 SchemaName,
                 TableName,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
 
-            return await GetQueryResult(response, cancellationToken);
+            return await GetQueryResult(response, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -543,9 +548,9 @@ namespace AdbcDrivers.HiveServer2.Hive2
                 ForeignCatalogName,
                 ForeignSchemaName,
                 ForeignTableName,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
 
-            return await GetQueryResult(response, cancellationToken);
+            return await GetQueryResult(response, cancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -559,16 +564,16 @@ namespace AdbcDrivers.HiveServer2.Hive2
                 CatalogName,
                 SchemaName,
                 TableName,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
 
-            return await GetQueryResult(response, cancellationToken);
+            return await GetQueryResult(response, cancellationToken).ConfigureAwait(false);
         }
 
         protected virtual async Task<QueryResult> GetCatalogsAsync(CancellationToken cancellationToken = default)
         {
-            IResponse response = await Connection.GetCatalogsAsync(cancellationToken);
+            IResponse response = await Connection.GetCatalogsAsync(cancellationToken).ConfigureAwait(false);
 
-            return await GetQueryResult(response, cancellationToken);
+            return await GetQueryResult(response, cancellationToken).ConfigureAwait(false);
         }
 
         protected virtual async Task<QueryResult> GetSchemasAsync(CancellationToken cancellationToken = default)
@@ -576,9 +581,9 @@ namespace AdbcDrivers.HiveServer2.Hive2
             IResponse response = await Connection.GetSchemasAsync(
                 EscapePatternWildcardsInName(CatalogName),
                 EscapePatternWildcardsInName(SchemaName),
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
 
-            return await GetQueryResult(response, cancellationToken);
+            return await GetQueryResult(response, cancellationToken).ConfigureAwait(false);
         }
 
         protected virtual async Task<QueryResult> GetTablesAsync(CancellationToken cancellationToken = default)
@@ -602,9 +607,9 @@ namespace AdbcDrivers.HiveServer2.Hive2
                 EscapePatternWildcardsInName(SchemaName),
                 EscapePatternWildcardsInName(TableName),
                 tableTypesList,
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
 
-            return await GetQueryResult(response, cancellationToken);
+            return await GetQueryResult(response, cancellationToken).ConfigureAwait(false);
         }
 
         protected virtual async Task<QueryResult> GetColumnsAsync(CancellationToken cancellationToken = default)
@@ -614,19 +619,19 @@ namespace AdbcDrivers.HiveServer2.Hive2
                 EscapePatternWildcardsInName(SchemaName),
                 EscapePatternWildcardsInName(TableName),
                 EscapePatternWildcardsInName(ColumnName),
-                cancellationToken);
+                cancellationToken).ConfigureAwait(false);
 
             // For GetColumns, we need to enhance the result with BASE_TYPE_NAME
             if (!Connection.TryGetDirectResults(response.DirectResults, out TGetResultSetMetadataResp? metadata, out TRowSet? rowSet))
             {
                 // Poll and fetch results
-                await Connection.PollForResponseAsync(response.OperationHandle!, Connection.Client, PollTimeMilliseconds, cancellationToken);
+                await Connection.PollForResponseAsync(response.OperationHandle!, Connection.Client, PollTimeMilliseconds, cancellationToken).ConfigureAwait(false);
 
                 // Get metadata
-                metadata = await Connection.GetResultSetMetadataAsync(response.OperationHandle!, Connection.Client, cancellationToken);
+                metadata = await Connection.GetResultSetMetadataAsync(response.OperationHandle!, Connection.Client, cancellationToken).ConfigureAwait(false);
 
                 // Fetch the results
-                rowSet = await Connection.FetchResultsAsync(response.OperationHandle!, BatchSize, cancellationToken);
+                rowSet = await Connection.FetchResultsAsync(response.OperationHandle!, BatchSize, cancellationToken).ConfigureAwait(false);
             }
 
             // Common processing for both paths
@@ -641,13 +646,13 @@ namespace AdbcDrivers.HiveServer2.Hive2
 
         private async Task<Schema> GetResultSetSchemaAsync(TOperationHandle operationHandle, TCLIService.IAsync client, CancellationToken cancellationToken = default)
         {
-            TGetResultSetMetadataResp response = await Connection.GetResultSetMetadataAsync(operationHandle, client, cancellationToken);
+            TGetResultSetMetadataResp response = await Connection.GetResultSetMetadataAsync(operationHandle, client, cancellationToken).ConfigureAwait(false);
             return GetSchemaFromMetadata(response);
         }
 
         private async Task<QueryResult> GetQueryResult(IResponse response, CancellationToken cancellationToken)
         {
-            return await this.TraceActivityAsync(async activity =>
+            return await this.TraceContextFreeAsync(async activity =>
             {
                 HiveServer2Connection.HandleThriftResponse(response.Status!, activity);
                 if (Connection.TryGetDirectResults(response.DirectResults, out QueryResult? result))
@@ -655,11 +660,11 @@ namespace AdbcDrivers.HiveServer2.Hive2
                     return result!;
                 }
 
-                await Connection.PollForResponseAsync(response.OperationHandle!, Connection.Client, PollTimeMilliseconds, cancellationToken);
-                Schema schema = await GetResultSetSchemaAsync(response.OperationHandle!, Connection.Client, cancellationToken);
+                await Connection.PollForResponseAsync(response.OperationHandle!, Connection.Client, PollTimeMilliseconds, cancellationToken).ConfigureAwait(false);
+                Schema schema = await GetResultSetSchemaAsync(response.OperationHandle!, Connection.Client, cancellationToken).ConfigureAwait(false);
 
                 return new QueryResult(-1, Connection.NewReader(this, schema, response));
-            }, ClassName + "." + nameof(GetQueryResult));
+            }, ClassName + "." + nameof(GetQueryResult)).ConfigureAwait(false);
         }
 
         protected internal QueryResult EnhanceGetColumnsResult(Schema originalSchema, IReadOnlyList<IArrowArray> originalData,
@@ -734,7 +739,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
             // Read all batches
             while (true)
             {
-                var batch = await stream.ReadNextRecordBatchAsync(cancellationToken);
+                var batch = await stream.ReadNextRecordBatchAsync(cancellationToken).ConfigureAwait(false);
                 if (batch == null) break;
 
                 if (batch.Length > 0)
@@ -754,17 +759,17 @@ namespace AdbcDrivers.HiveServer2.Hive2
         protected virtual async Task<QueryResult> GetColumnsExtendedAsync(CancellationToken cancellationToken = default)
         {
             // 1. Get all three results at once
-            var columnsResult = await GetColumnsAsync(cancellationToken);
+            var columnsResult = await GetColumnsAsync(cancellationToken).ConfigureAwait(false);
             if (columnsResult.Stream == null)
             {
                 // TODO: Add log or throw
                 return columnsResult;
             }
 
-            var pkResult = await GetPrimaryKeysAsync(cancellationToken);
+            var pkResult = await GetPrimaryKeysAsync(cancellationToken).ConfigureAwait(false);
 
             // For FK lookup, we need to pass in the current catalog/schema/table as the foreign table
-            var fkResult = await GetCrossReferenceAsForeignTableAsync(cancellationToken);
+            var fkResult = await GetCrossReferenceAsForeignTableAsync(cancellationToken).ConfigureAwait(false);
 
             // 2. Read all batches into memory
             List<RecordBatch> columnsBatches;
@@ -783,7 +788,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
                     return columnsResult; // Can't match without column names
                 }
 
-                var batchResult = await ReadAllBatchesAsync(stream, cancellationToken);
+                var batchResult = await ReadAllBatchesAsync(stream, cancellationToken).ConfigureAwait(false);
                 columnsBatches = batchResult.Batches;
                 columnsSchema = batchResult.Schema;
                 totalRows = batchResult.TotalRows;
@@ -830,12 +835,12 @@ namespace AdbcDrivers.HiveServer2.Hive2
             await ProcessRelationshipDataSafe(pkResult, PrimaryKeyPrefix, "COLUMN_NAME",
                 PrimaryKeyFields, // Selected PK fields
                 columnNames, totalRows,
-                allFields, combinedData, cancellationToken);
+                allFields, combinedData, cancellationToken).ConfigureAwait(false);
 
             await ProcessRelationshipDataSafe(fkResult, ForeignKeyPrefix, "FKCOLUMN_NAME",
                 ForeignKeyFields, // Selected FK fields
                 columnNames, totalRows,
-                allFields, combinedData, cancellationToken);
+                allFields, combinedData, cancellationToken).ConfigureAwait(false);
 
             // 6. Return the combined result
             var combinedSchema = new Schema(allFields, columnsSchema.Metadata);
@@ -972,7 +977,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
                         // STEP 3.1: Process each record batch from the relationship data source
                         while (true)
                         {
-                            var batch = await stream.ReadNextRecordBatchAsync(cancellationToken);
+                            var batch = await stream.ReadNextRecordBatchAsync(cancellationToken).ConfigureAwait(false);
                             if (batch == null) break;
 
                             // STEP 3.2: Map field names to their column indices for quick lookup
@@ -1120,7 +1125,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
             using CancellationTokenSource queueLimit = ApacheUtility.GetCancellationTokenSource(QueryTimeoutSeconds, ApacheUtility.TimeUnit.Seconds);
             // A derived connection can provide its own client.
             ThreadSafeClient client = Client as ThreadSafeClient ?? new ThreadSafeClient(Client);
-            await client.CleanUpOperationAsync(response.OperationHandle, cancel, queueLimit.Token);
+            await client.CleanUpOperationAsync(response.OperationHandle, cancel, queueLimit.Token).ConfigureAwait(false);
         }
 
         private TimeoutOrCallerTokenSource SetTokenSource()

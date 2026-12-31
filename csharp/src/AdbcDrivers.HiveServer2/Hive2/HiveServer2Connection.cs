@@ -359,9 +359,9 @@ namespace AdbcDrivers.HiveServer2.Hive2
             get { return _client ?? throw new InvalidOperationException("connection not open"); }
         }
 
-        internal string VendorVersion => GetVendorVersionAsync(CancellationToken.None).ConfigureAwait(false).GetAwaiter().GetResult();
+        internal string VendorVersion => ContextFree.Run(() => GetVendorVersionAsync(CancellationToken.None));
 
-        internal string VendorName => GetVendorNameAsync(CancellationToken.None).ConfigureAwait(false).GetAwaiter().GetResult();
+        internal string VendorName => ContextFree.Run(() => GetVendorNameAsync(CancellationToken.None));
 
         protected internal int QueryTimeoutSeconds { get; set; } = ApacheUtility.QueryTimeoutSecondsDefault;
 
@@ -375,7 +375,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
         /// </summary>
         internal async Task OpenAsync(CancellationToken cancellationToken = default)
         {
-            await this.TraceActivityAsync(async activity =>
+            await this.TraceContextFreeAsync(async activity =>
             {
                 using TimeoutOrCallerTokenSource cts = ApacheUtility.GetTimeoutOrCallerTokenSource(ConnectTimeoutMilliseconds, ApacheUtility.TimeUnit.Milliseconds, cancellationToken);
                 try
@@ -620,12 +620,11 @@ namespace AdbcDrivers.HiveServer2.Hive2
         // override the async method to change both code paths.
 
         public override IArrowArrayStream GetObjects(GetObjectsDepth depth, string? catalogPattern, string? dbSchemaPattern, string? tableNamePattern, IReadOnlyList<string>? tableTypes, string? columnNamePattern) =>
-            GetObjectsAsync(depth, catalogPattern, dbSchemaPattern, tableNamePattern, tableTypes, columnNamePattern, CancellationToken.None)
-                .ConfigureAwait(false).GetAwaiter().GetResult();
+            ContextFree.Run(() => GetObjectsAsync(depth, catalogPattern, dbSchemaPattern, tableNamePattern, tableTypes, columnNamePattern, CancellationToken.None));
 
         public override async Task<IArrowArrayStream> GetObjectsAsync(GetObjectsDepth depth, string? catalogPattern, string? dbSchemaPattern, string? tableNamePattern, IReadOnlyList<string>? tableTypes, string? columnNamePattern, CancellationToken cancellationToken = default)
         {
-            return await this.TraceActivityAsync(async _ =>
+            return await this.TraceContextFreeAsync(async _ =>
             {
                 if (SessionHandle == null)
                 {
@@ -822,11 +821,11 @@ namespace AdbcDrivers.HiveServer2.Hive2
         }
 
         public override IArrowArrayStream GetTableTypes() =>
-            GetTableTypesAsync(CancellationToken.None).ConfigureAwait(false).GetAwaiter().GetResult();
+            ContextFree.Run(() => GetTableTypesAsync(CancellationToken.None));
 
         public override async Task<IArrowArrayStream> GetTableTypesAsync(CancellationToken cancellationToken = default)
         {
-            return await this.TraceActivityAsync(async activity =>
+            return await this.TraceContextFreeAsync(async activity =>
             {
                 TGetTableTypesReq req = new()
                 {
@@ -874,7 +873,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
 
         internal async Task PollForResponseAsync(TOperationHandle operationHandle, TCLIService.IAsync client, int pollTimeMilliseconds, CancellationToken cancellationToken = default)
         {
-            await this.TraceActivityAsync(async activity =>
+            await this.TraceContextFreeAsync(async activity =>
             {
                 activity?.AddEvent("hive2.thrift.poll_start");
                 TGetOperationStatusResp? statusResponse = null;
@@ -935,7 +934,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
 
         private async Task<string> GetInfoTypeStringValueAsync(TGetInfoType infoType, CancellationToken cancellationToken)
         {
-            return await this.TraceActivityAsync(async activity =>
+            return await this.TraceContextFreeAsync(async activity =>
             {
                 TGetInfoReq req = new()
                 {
@@ -980,7 +979,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
 
         private void DisposeClient()
         {
-            var result = this.TraceActivityAsync(async activity =>
+            ContextFree.Run(() => this.TraceContextFreeAsync(async activity =>
             {
                 if (_client != null)
                 {
@@ -1005,8 +1004,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
                         _client = null;
                     }
                 }
-            }, ClassName + "." + nameof(DisposeClient)).ConfigureAwait(false);
-            result.GetAwaiter().GetResult();
+            }, ClassName + "." + nameof(DisposeClient)));
         }
 
         internal async Task<TGetResultSetMetadataResp> GetResultSetMetadataAsync(TOperationHandle operationHandle, TCLIService.IAsync client, CancellationToken cancellationToken = default)
@@ -1162,7 +1160,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
 
         internal async Task<TGetCatalogsResp> GetCatalogsAsync(CancellationToken cancellationToken)
         {
-            return await this.TraceActivityAsync(async activity =>
+            return await this.TraceContextFreeAsync(async activity =>
             {
                 if (SessionHandle == null)
                 {
@@ -1184,7 +1182,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
             string? schemaName,
             CancellationToken cancellationToken)
         {
-            return await this.TraceActivityAsync(async activity =>
+            return await this.TraceContextFreeAsync(async activity =>
             {
                 if (SessionHandle == null)
                 {
@@ -1216,7 +1214,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
             List<string>? tableTypes,
             CancellationToken cancellationToken)
         {
-            return await this.TraceActivityAsync(async activity =>
+            return await this.TraceContextFreeAsync(async activity =>
             {
                 if (SessionHandle == null)
                 {
@@ -1256,7 +1254,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
             string? columnName,
             CancellationToken cancellationToken)
         {
-            return await this.TraceActivityAsync(async activity =>
+            return await this.TraceContextFreeAsync(async activity =>
             {
                 if (SessionHandle == null)
                 {
@@ -1295,7 +1293,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
             string? tableName,
             CancellationToken cancellationToken = default)
         {
-            return await this.TraceActivityAsync(async activity =>
+            return await this.TraceContextFreeAsync(async activity =>
             {
                 if (SessionHandle == null)
                 {
@@ -1333,7 +1331,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
             string? foreignTableName,
             CancellationToken cancellationToken = default)
         {
-            return await this.TraceActivityAsync(async activity =>
+            return await this.TraceContextFreeAsync(async activity =>
             {
                 if (SessionHandle == null)
                 {
@@ -1376,11 +1374,11 @@ namespace AdbcDrivers.HiveServer2.Hive2
         internal abstract void SetPrecisionScaleAndTypeName(short columnType, string typeName, TableInfo? tableInfo, int columnSize, int decimalDigits);
 
         public override Schema GetTableSchema(string? catalog, string? dbSchema, string? tableName) =>
-            GetTableSchemaAsync(catalog, dbSchema, tableName, CancellationToken.None).ConfigureAwait(false).GetAwaiter().GetResult();
+            ContextFree.Run(() => GetTableSchemaAsync(catalog, dbSchema, tableName, CancellationToken.None));
 
         public override async Task<Schema> GetTableSchemaAsync(string? catalog, string? dbSchema, string? tableName, CancellationToken cancellationToken = default)
         {
-            return await this.TraceActivityAsync(async activity =>
+            return await this.TraceContextFreeAsync(async activity =>
             {
                 if (SessionHandle == null)
                 {
@@ -1504,7 +1502,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
 
         internal async Task<TRowSet> FetchResultsAsync(TOperationHandle operationHandle, long batchSize = BatchSizeDefault, CancellationToken cancellationToken = default)
         {
-            return await this.TraceActivityAsync(async activity =>
+            return await this.TraceContextFreeAsync(async activity =>
             {
                 await PollForResponseAsync(operationHandle, Client, PollTimeMillisecondsDefault, cancellationToken).ConfigureAwait(false);
 
@@ -1528,12 +1526,12 @@ namespace AdbcDrivers.HiveServer2.Hive2
         }
 
         public override IArrowArrayStream GetInfo(IReadOnlyList<AdbcInfoCode> codes) =>
-            GetInfoAsync(codes, CancellationToken.None).ConfigureAwait(false).GetAwaiter().GetResult();
+            ContextFree.Run(() => GetInfoAsync(codes, CancellationToken.None));
 
         public override async Task<IArrowArrayStream> GetInfoAsync(IReadOnlyList<AdbcInfoCode> codes, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return await this.TraceActivityAsync(async activity =>
+            return await this.TraceContextFreeAsync(async activity =>
             {
                 if (codes.Count == 0)
                     codes = infoSupportedCodes;

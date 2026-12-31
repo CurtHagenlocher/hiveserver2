@@ -110,7 +110,7 @@ namespace AdbcDrivers.HiveServer2.Thrift.Sasl
         {
             // Send the mechanism name to the server
             byte[] mechanismNameBytes = Encoding.UTF8.GetBytes(mechanismName);
-            await SendSaslMessageAsync(NegotiationStatus.Start, mechanismNameBytes, cancellationToken);
+            await SendSaslMessageAsync(NegotiationStatus.Start, mechanismNameBytes, cancellationToken).ConfigureAwait(false);
         }
 
         protected async Task SendSaslMessageAsync(NegotiationStatus status, byte[] payload, CancellationToken cancellationToken)
@@ -120,14 +120,14 @@ namespace AdbcDrivers.HiveServer2.Thrift.Sasl
             messageHeader[0] = status.Value;
             // Encode payload length
             EncodeBigEndian(payload.Length, messageHeader, STATUS_BYTES);
-            await _innerTransport.WriteAsync(messageHeader, 0, messageHeader.Length);
-            await _innerTransport.WriteAsync(payload, 0, payload.Length);
-            await _innerTransport.FlushAsync(cancellationToken);
+            await _innerTransport.WriteAsync(messageHeader, 0, messageHeader.Length).ConfigureAwait(false);
+            await _innerTransport.WriteAsync(payload, 0, payload.Length).ConfigureAwait(false);
+            await _innerTransport.FlushAsync(cancellationToken).ConfigureAwait(false);
         }
 
         protected async Task<SaslResponse> ReceiveSaslMessageAsync(CancellationToken cancellationToken = default)
         {
-            await _innerTransport.ReadAllAsync(messageHeader, 0, messageHeader.Length, cancellationToken);
+            await _innerTransport.ReadAllAsync(messageHeader, 0, messageHeader.Length, cancellationToken).ConfigureAwait(false);
 
             byte statusByte = messageHeader[0];
 
@@ -144,7 +144,7 @@ namespace AdbcDrivers.HiveServer2.Thrift.Sasl
             }
 
             byte[] payload = new byte[payloadBytes];
-            await _innerTransport.ReadAllAsync(payload, 0, payload.Length, cancellationToken);
+            await _innerTransport.ReadAllAsync(payload, 0, payload.Length, cancellationToken).ConfigureAwait(false);
 
             if (status == NegotiationStatus.Bad || status == NegotiationStatus.Error)
             {

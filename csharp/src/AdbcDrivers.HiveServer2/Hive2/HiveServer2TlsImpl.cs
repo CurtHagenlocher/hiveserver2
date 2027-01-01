@@ -296,6 +296,21 @@ namespace AdbcDrivers.HiveServer2.Hive2
             }
         }
 
+        /// <summary>
+        /// Loads a trusted certificate from a PEM, DER or (password-less) PKCS#12 file.
+        /// </summary>
+        static internal X509Certificate2 LoadTrustedCertificate(string path)
+        {
+#if NET9_0_OR_GREATER
+            // Unlike the X509Certificate2 constructor, LoadCertificateFromFile doesn't accept PKCS#12.
+            return X509Certificate2.GetCertContentType(path) == X509ContentType.Pkcs12
+                ? X509CertificateLoader.LoadPkcs12FromFile(path, password: null)
+                : X509CertificateLoader.LoadCertificateFromFile(path);
+#else
+            return new X509Certificate2(path);
+#endif
+        }
+
         static internal bool ValidateCertificate(X509Certificate? cert, SslPolicyErrors policyErrors, TlsProperties tlsProperties)
         {
             if (policyErrors == SslPolicyErrors.None || tlsProperties.DisableServerCertificateValidation)
@@ -332,11 +347,7 @@ namespace AdbcDrivers.HiveServer2.Hive2
                 return true;
             }
 
-#if NET9_0_OR_GREATER
-            X509Certificate2 trustedRoot = X509CertificateLoader.LoadCertificateFromFile(tlsProperties.TrustedCertificatePath);
-#else
-            X509Certificate2 trustedRoot = new X509Certificate2(tlsProperties.TrustedCertificatePath);
-#endif
+            X509Certificate2 trustedRoot = LoadTrustedCertificate(tlsProperties.TrustedCertificatePath!);
             X509Chain customChain = new();
             customChain.ChainPolicy.ExtraStore.Add(trustedRoot);
             // "tell the X509Chain class that I do trust this root certs and it should check just the certs in the chain and nothing else"

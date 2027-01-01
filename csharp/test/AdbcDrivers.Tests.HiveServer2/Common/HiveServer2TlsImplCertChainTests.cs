@@ -19,6 +19,7 @@ using System;
 using System.IO;
 using System.Net.Security;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using AdbcDrivers.HiveServer2.Hive2;
 using Xunit;
@@ -150,6 +151,59 @@ namespace AdbcDrivers.Tests.HiveServer2.Common
                     new TlsProperties
                     {
                         AllowSelfSigned = false,
+                        TrustedCertificatePath = trustedPath,
+                        RevocationMode = X509RevocationMode.NoCheck,
+                    }));
+            }
+            finally
+            {
+                File.Delete(trustedPath);
+            }
+        }
+
+        [Theory]
+        [InlineData("pem")]
+        [InlineData("der")]
+        [InlineData("pfx")]
+        [InlineData("pfx-no-key")]
+        public void TrustedCertificatePath_AcceptsSupportedFileFormats(string format)
+        {
+            using X509Certificate2 cert = TestCertificates.SelfSigned();
+            string trustedPath = Path.GetTempFileName();
+            try
+            {
+                switch (format)
+                {
+                    case "pem":
+                        File.WriteAllText(trustedPath, new string(PemEncoding.Write("CERTIFICATE", cert.RawData)));
+                        break;
+                    case "der":
+                        File.WriteAllBytes(trustedPath, cert.Export(X509ContentType.Cert));
+                        break;
+                    case "pfx":
+                        File.WriteAllBytes(trustedPath, cert.Export(X509ContentType.Pkcs12));
+                        break;
+                    case "pfx-no-key":
+                        File.WriteAllBytes(trustedPath, cert.Export(X509ContentType.Cert));
+                        using (X509Certificate2 publicOnly = HiveServer2TlsImpl.LoadTrustedCertificate(trustedPath))
+                        {
+                            Assert.False(publicOnly.HasPrivateKey);
+                            File.WriteAllBytes(trustedPath, publicOnly.Export(X509ContentType.Pkcs12));
+                        }
+                        break;
+                    default:
+                        throw new ArgumentOutOfRangeException(nameof(format));
+                }
+
+                using X509Certificate2 loaded = HiveServer2TlsImpl.LoadTrustedCertificate(trustedPath);
+                Assert.Equal(cert.RawData, loaded.RawData);
+                Assert.Equal(format == "pfx", loaded.HasPrivateKey);
+
+                Assert.True(HiveServer2TlsImpl.ValidateCertificate(
+                    cert,
+                    SslPolicyErrors.RemoteCertificateChainErrors,
+                    new TlsProperties
+                    {
                         TrustedCertificatePath = trustedPath,
                         RevocationMode = X509RevocationMode.NoCheck,
                     }));

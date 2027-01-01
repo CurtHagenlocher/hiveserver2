@@ -18,7 +18,10 @@ using System.Collections.Generic;
 
 namespace AdbcDrivers.HiveServer2.Hive2
 {
-    internal struct TableInfo(string type)
+    // This must stay a reference type. GetObjects looks up the table of each GetColumns row, and
+    // relies on getting null for a table that GetTables did not list. For a struct, the lookup
+    // would return a non-null default value whose lists are null.
+    internal class TableInfo(string type)
     {
         public string Type { get; } = type;
 

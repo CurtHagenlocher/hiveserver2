@@ -32,7 +32,7 @@ This directory contains GitHub Actions workflows for automated testing and valid
 **Security**: Uses `pull_request_target` with safe checkout to support fork PRs in private repositories while maintaining security by checking out the exact PR commit SHA.
 
 **Test Matrix**:
-- **Operating Systems**: Ubuntu Latest, Windows Server 2022, macOS 13 (Intel), macOS Latest (ARM)
+- **Operating Systems**: Ubuntu Latest, Windows Server 2022, macOS Latest (ARM)
 - **.NET Version**: 8.0.x
 - **Timeout**: 15 minutes per job
 

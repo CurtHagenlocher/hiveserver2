@@ -56,7 +56,6 @@ jobs:
         os:
           - ubuntu-latest
           - windows-2022
-          - macos-15-intel  # Intel
           - macos-latest  # ARM
         dotnet:
           - '8.0.x'

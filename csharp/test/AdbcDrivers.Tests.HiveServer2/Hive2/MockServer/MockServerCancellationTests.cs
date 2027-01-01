@@ -16,6 +16,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using AdbcDrivers.HiveServer2;
@@ -226,8 +227,9 @@ namespace AdbcDrivers.Tests.HiveServer2.Hive2.MockServer
             statement.SqlQuery = "SELECT 42";
             Task execution = statement.ExecuteQueryAsync().AsTask();
             await gate.WaitForRequestAsync();
-            await Task.Delay(TimeSpan.FromSeconds(1.5));
-            Assert.False(execution.IsCompleted);
+            await WaitForTimeoutAsync(statement);
+            Assert.NotSame(execution, await Task.WhenAny(execution, Task.Delay(TimeSpan.FromMilliseconds(200))));
+            Assert.Empty(gate.Stub.CancelledOperations);
 
             gate.Release();
             await Assert.ThrowsAsync<TimeoutException>(() => execution);
@@ -890,6 +892,16 @@ namespace AdbcDrivers.Tests.HiveServer2.Hive2.MockServer
             return standard
                 ? HiveMockServer.CreateStandard(stub, parameters)
                 : HiveMockServer.Create(stub, parameters);
+        }
+
+        private static async Task WaitForTimeoutAsync(HiveServer2Statement statement)
+        {
+            var elapsed = Stopwatch.StartNew();
+            while (!statement.IsExecutionCancellationRequested)
+            {
+                Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(10), "The query timeout did not fire.");
+                await Task.Delay(TimeSpan.FromMilliseconds(20));
+            }
         }
 
         private static void ShortenGracePeriod(HiveServer2Connection connection) =>

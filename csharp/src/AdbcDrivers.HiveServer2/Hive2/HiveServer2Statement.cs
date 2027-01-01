@@ -1142,6 +1142,21 @@ namespace AdbcDrivers.HiveServer2.Hive2
             }
         }
 
+        /// <summary>
+        /// Whether the current execution has timed out or been cancelled, even if it is still waiting for
+        /// the server. Lets tests wait for the timeout itself, since a busy machine can delay it.
+        /// </summary>
+        internal bool IsExecutionCancellationRequested
+        {
+            get
+            {
+                lock (_tokenSourceLock)
+                {
+                    return _executeTokenSource?.Token.IsCancellationRequested ?? false;
+                }
+            }
+        }
+
         private void CancelTokenSource()
         {
             lock (_tokenSourceLock)
